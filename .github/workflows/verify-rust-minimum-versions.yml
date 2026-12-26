@@ -1,0 +1,141 @@
+name: Verify declared Rust minimum versions
+
+on:
+  push:
+    branches: [verify/rust-minimum-versions]
+
+permissions:
+  contents: read
+
+jobs:
+  cargo-test:
+    if: github.repository == 'sogav21/armillary'
+    name: ${{ matrix.suite }} (Rust ${{ matrix.rust }})
+    runs-on: macos-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - suite: workspace
+            rust: '1.89.0'
+            manifest: Cargo.toml
+          - suite: tauri-app
+            rust: '1.95.0'
+            manifest: app/src-tauri/Cargo.toml
+
+    steps:
+      - name: Check out the upstream source under test
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 7301c3738921383280f6348e7aaf455a60e4d248
+          persist-credentials: false
+
+      - name: Run the native Rust test suite
+        env:
+          RUST_VERSION: ${{ matrix.rust }}
+          MANIFEST: ${{ matrix.manifest }}
+        shell: bash
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$RUNNER_OS" = macOS
+          vm_tmp=$(cd -P /tmp && pwd)
+          test "$vm_tmp" = /private/tmp
+          df -P "$vm_tmp"
+          df -P "$vm_tmp" | awk 'NR == 2 && $1 ~ /^\/dev\/disk[0-9]/ { ok = 1 } END { exit !ok }'
+          xcodebuild -version
+          rustup_bin=$(command -v rustup)
+          python_bin=$(command -v python3)
+          source_root=$(pwd -P)
+          test "$(git rev-parse HEAD)" = 7301c3738921383280f6348e7aaf455a60e4d248
+          scope=$(mktemp -d "$RUNNER_TEMP/armillary-rust.XXXXXX")
+          scope=$(cd -P "$scope" && pwd)
+          mkdir -p "$scope"/{bin,home,tmp,cargo,rustup,target,config,cache,data,state}
+          printf '%s\n' armillary-synthetic-canary > "$scope/canary"
+          cat > "$scope/bin/check-scope.py" <<'PYTHON'
+          import os
+          import tempfile
+          from pathlib import Path
+
+          scope = Path(os.environ["VERIFY_SCOPE"]).resolve(strict=True)
+          source = Path(os.environ["VERIFY_SOURCE"]).resolve(strict=True)
+
+          def under_scope(path):
+              return Path(path).resolve().is_relative_to(scope)
+
+          env_paths = (
+              "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TMPDIR", "TMP", "TEMP",
+              "CARGO_HOME", "RUSTUP_HOME", "CARGO_TARGET_DIR", "XDG_CONFIG_HOME",
+              "XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "GIT_CONFIG_GLOBAL",
+          )
+          if not all(under_scope(os.environ[key]) for key in env_paths):
+              raise SystemExit("test home, config, cache, or temporary path escapes its sandbox")
+          if not under_scope(Path.home()) or not under_scope(tempfile.gettempdir()):
+              raise SystemExit("resolved home or temporary directory escapes its sandbox")
+          cwd = Path.cwd().resolve()
+          if not (cwd.is_relative_to(source) or cwd.is_relative_to(scope)):
+              raise SystemExit("test working directory escapes its sandbox")
+          PYTHON
+          cat > "$scope/bin/test-child" <<'BASH'
+          #!/bin/bash
+          set -euo pipefail
+          "$VERIFY_PYTHON" -I "$VERIFY_SCOPE/bin/check-scope.py"
+          test -x "$1"
+          printf 'Verified isolated Rust test process: %s\n' "${1##*/}"
+          exec "$@"
+          BASH
+          cat > "$scope/bin/python3" <<'BASH'
+          #!/bin/bash
+          set -euo pipefail
+          "$VERIFY_PYTHON" -I "$VERIFY_SCOPE/bin/check-scope.py"
+          exec "$VERIFY_PYTHON" "$@"
+          BASH
+          chmod +x "$scope/bin/test-child" "$scope/bin/python3"
+          /usr/bin/env -i \
+            PATH="$scope/bin:/usr/bin:/bin:/usr/sbin:/sbin" \
+            LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 \
+            HOME="$scope/home" USERPROFILE="$scope/home" \
+            APPDATA="$scope/config" LOCALAPPDATA="$scope/data" \
+            TMPDIR="$scope/tmp" TMP="$scope/tmp" TEMP="$scope/tmp" \
+            CARGO_HOME="$scope/cargo" RUSTUP_HOME="$scope/rustup" \
+            CARGO_TARGET_DIR="$scope/target" GIT_CONFIG_GLOBAL="$scope/home/.gitconfig" \
+            XDG_CONFIG_HOME="$scope/config" XDG_CACHE_HOME="$scope/cache" \
+            XDG_DATA_HOME="$scope/data" XDG_STATE_HOME="$scope/state" \
+            VERIFY_SCOPE="$scope" VERIFY_SOURCE="$source_root" VERIFY_RUSTUP="$rustup_bin" \
+            VERIFY_PYTHON="$python_bin" RUST_VERSION="$RUST_VERSION" MANIFEST="$MANIFEST" \
+            /bin/bash -euo pipefail <<'BASH'
+          "$VERIFY_PYTHON" -I "$VERIFY_SCOPE/bin/check-scope.py"
+          verify_canary() {
+            status=$?
+            test "$(cat "$VERIFY_SCOPE/canary")" = armillary-synthetic-canary || exit 1
+            exit "$status"
+          }
+          trap verify_canary EXIT
+          "$VERIFY_RUSTUP" toolchain install "$RUST_VERSION" --profile minimal
+          "$VERIFY_RUSTUP" run "$RUST_VERSION" rustc --version --verbose
+          "$VERIFY_RUSTUP" run "$RUST_VERSION" cargo --version
+          rust_version=$("$VERIFY_RUSTUP" run "$RUST_VERSION" rustc --version | awk '{ print $2 }')
+          test "$rust_version" = "$RUST_VERSION"
+          host=$("$VERIFY_RUSTUP" run "$RUST_VERSION" rustc --version --verbose | awk '/^host:/ { print $2 }')
+          case "$host" in
+            aarch64-apple-darwin) export CARGO_TARGET_AARCH64_APPLE_DARWIN_RUNNER="$VERIFY_SCOPE/bin/test-child" ;;
+            x86_64-apple-darwin) export CARGO_TARGET_X86_64_APPLE_DARWIN_RUNNER="$VERIFY_SCOPE/bin/test-child" ;;
+            *) exit 1 ;;
+          esac
+          cat > "$VERIFY_SCOPE/check-rust-paths.rs" <<'RUST'
+          use std::{env, fs, path::PathBuf};
+
+          fn main() {
+              let scope = fs::canonicalize(env::var_os("VERIFY_SCOPE").unwrap()).unwrap();
+              let home = fs::canonicalize(PathBuf::from(env::var_os("HOME").unwrap())).unwrap();
+              let temp = fs::canonicalize(env::temp_dir()).unwrap();
+              assert_eq!(home, scope.join("home"));
+              assert_eq!(temp, scope.join("tmp"));
+              println!("Native Rust HOME and std::env::temp_dir are isolated");
+          }
+          RUST
+          "$VERIFY_RUSTUP" run "$RUST_VERSION" rustc "$VERIFY_SCOPE/check-rust-paths.rs" -o "$VERIFY_SCOPE/bin/check-rust-paths"
+          "$VERIFY_SCOPE/bin/check-rust-paths"
+          "$VERIFY_RUSTUP" run "$RUST_VERSION" cargo fetch --locked --target "$host" --manifest-path "$MANIFEST"
+          "$VERIFY_RUSTUP" run "$RUST_VERSION" cargo test --locked --offline --manifest-path "$MANIFEST" --target "$host"
+          BASH
