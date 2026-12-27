@@ -84,12 +84,73 @@ jobs:
           printf 'Verified isolated Rust test process: %s\n' "${1##*/}"
           exec "$@"
           BASH
-          cat > "$scope/bin/python3" <<'BASH'
+          cat > "$scope/bin/check-generator.py" <<'PYTHON'
+          import json
+          import os
+          import re
+          import sys
+          from pathlib import Path
+
+          args = sys.argv[1:]
+          if (len(args) != 7 or args[0] != "-I" or args[3] != "--append-live"
+              or args[4] not in {"claude-aurora-working", "codex-vortex-working"}
+              or args[5] != "--now" or not re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", args[6])):
+              raise SystemExit("unexpected isolated generator command")
+
+          source = Path(os.environ["VERIFY_SOURCE"]).resolve(strict=True)
+          tmp = Path(os.environ["TMPDIR"]).resolve(strict=True)
+          script_arg, home_arg = map(Path, args[1:3])
+          if not script_arg.is_absolute() or not home_arg.is_absolute():
+              raise SystemExit("generator paths must be absolute")
+          script = script_arg.resolve(strict=True)
+          home = home_arg.resolve(strict=True)
+          if home == tmp or not home.is_relative_to(tmp) or Path.cwd().resolve() != home:
+              raise SystemExit("generator cwd and fixture home must be inside scoped temp")
+
+          if script != source / "demo/dataset/generate.py":
+              if script.name != "stub_generate.py" or not script.is_relative_to(tmp):
+                  raise SystemExit("generator is outside the pinned test sources")
+              test = (source / "app/src-tauri/tests/presentation_export.rs").read_bytes()
+              stub = re.search(rb'^const STUB_GENERATOR: &str = r#"(.*?)"#;', test, re.M | re.S)
+              if not stub or script.read_bytes() != stub[1]:
+                  raise SystemExit("generator stub differs from the pinned test")
+
+          manifest = (home / "demo-manifest.json").resolve(strict=True)
+          if not manifest.is_relative_to(home):
+              raise SystemExit("generator manifest escapes fixture home")
+          live = json.loads(manifest.read_text(encoding="utf-8"))["live"]
+          entry = next(item for item in live if item["key"] == f"live/{args[4]}")
+          session = (home / entry["path"]).resolve(strict=True)
+          if not session.is_relative_to(home):
+              raise SystemExit("generator session escapes fixture home")
+          PYTHON
+          {
+            cat <<'BASH'
           #!/bin/bash
           set -euo pipefail
+          BASH
+            printf 'fixture_python=%q\nfixture_scope=%q\nfixture_source=%q\n' "$python_bin" "$scope" "$source_root"
+            cat <<'BASH'
+          if [ -z "${VERIFY_PYTHON+x}${VERIFY_SCOPE+x}${VERIFY_SOURCE+x}" ]; then
+            exec /usr/bin/env -i PATH="$fixture_scope/bin:/usr/bin:/bin:/usr/sbin:/sbin" \
+              HOME="$fixture_scope/home" USERPROFILE="$fixture_scope/home" \
+              APPDATA="$fixture_scope/config" LOCALAPPDATA="$fixture_scope/data" \
+              TMPDIR="$fixture_scope/tmp" TMP="$fixture_scope/tmp" TEMP="$fixture_scope/tmp" \
+              CARGO_HOME="$fixture_scope/cargo" RUSTUP_HOME="$fixture_scope/rustup" \
+              CARGO_TARGET_DIR="$fixture_scope/target" GIT_CONFIG_GLOBAL="$fixture_scope/home/.gitconfig" \
+              XDG_CONFIG_HOME="$fixture_scope/config" XDG_CACHE_HOME="$fixture_scope/cache" \
+              XDG_DATA_HOME="$fixture_scope/data" XDG_STATE_HOME="$fixture_scope/state" \
+              VERIFY_SCOPE="$fixture_scope" VERIFY_SOURCE="$fixture_source" VERIFY_PYTHON="$fixture_python" \
+              /bin/bash -euo pipefail -c '
+                "$VERIFY_PYTHON" -I "$VERIFY_SCOPE/bin/check-scope.py"
+                "$VERIFY_PYTHON" -I "$VERIFY_SCOPE/bin/check-generator.py" "$@"
+                exec "$VERIFY_PYTHON" "$@"
+              ' python3 "$@"
+          fi
           "$VERIFY_PYTHON" -I "$VERIFY_SCOPE/bin/check-scope.py"
           exec "$VERIFY_PYTHON" "$@"
           BASH
+          } > "$scope/bin/python3"
           chmod +x "$scope/bin/test-child" "$scope/bin/python3"
           /usr/bin/env -i \
             PATH="$scope/bin:/usr/bin:/bin:/usr/sbin:/sbin" \
