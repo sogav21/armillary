@@ -1,0 +1,38 @@
+name: Crate Rust 1.89.0 proof
+
+on:
+  push:
+    branches: [ci/crates-rust-1-89-proof-38f134]
+
+permissions: {}
+
+env:
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  crates:
+    name: crate tests
+    runs-on: macos-latest
+    timeout-minutes: 30
+    env:
+      RUSTUP_TOOLCHAIN: 1.89.0
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up the Rust toolchain
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          rustc --version
+          cargo --version
+      - name: Run the crate and release script tests
+        run: bash tools/test-all.sh test-logs crates release || { status=$?; cat test-logs/*.txt; exit $status; }
+      - name: Print test results and check lockfiles
+        if: always()
+        run: |
+          git diff --exit-code -- Cargo.lock app/src-tauri/Cargo.lock
+          grep '^test result:' test-logs/cargo-workspace.txt
+          tail -1 test-logs/build-release.txt
