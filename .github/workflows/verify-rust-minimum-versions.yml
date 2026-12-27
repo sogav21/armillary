@@ -11,7 +11,7 @@ jobs:
   cargo-test:
     if: github.repository == 'sogav21/armillary'
     name: ${{ matrix.suite }} (Rust ${{ matrix.rust }})
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     timeout-minutes: 30
     strategy:
       fail-fast: false
