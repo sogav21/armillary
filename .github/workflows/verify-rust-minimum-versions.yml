@@ -112,11 +112,24 @@ jobs:
           }
           trap verify_canary EXIT
           "$VERIFY_RUSTUP" toolchain install "$RUST_VERSION" --profile minimal
-          "$VERIFY_RUSTUP" run "$RUST_VERSION" rustc --version --verbose
+          rustc_path=$("$VERIFY_RUSTUP" which --toolchain "$RUST_VERSION" rustc)
+          case "$rustc_path" in /*/rustc) ;; *) exit 1 ;; esac
+          toolchain_bin=$(cd -P "${rustc_path%/*}" && pwd)
+          case "$toolchain_bin" in
+            "$RUSTUP_HOME"/toolchains/*/bin) ;;
+            *) printf '%s\n' 'Rust toolchain bin escapes RUSTUP_HOME' >&2; exit 1 ;;
+          esac
+          test ! -L "$toolchain_bin/rustc"
+          test ! -L "$toolchain_bin/rustdoc"
+          export PATH="$VERIFY_SCOPE/bin:$toolchain_bin:${PATH#*:}"
+          test "$(command -v rustc)" = "$toolchain_bin/rustc"
+          test "$(command -v rustdoc)" = "$toolchain_bin/rustdoc"
+          rustc_info=$(rustc -vV)
+          printf '%s\n' "$rustc_info"
           "$VERIFY_RUSTUP" run "$RUST_VERSION" cargo --version
-          rust_version=$("$VERIFY_RUSTUP" run "$RUST_VERSION" rustc --version | awk '{ print $2 }')
-          test "$rust_version" = "$RUST_VERSION"
-          host=$("$VERIFY_RUSTUP" run "$RUST_VERSION" rustc --version --verbose | awk '/^host:/ { print $2 }')
+          test "$(rustc --version | awk '{ print $2 }')" = "$RUST_VERSION"
+          test "$(rustdoc --version | awk '{ print $2 }')" = "$RUST_VERSION"
+          host=$(printf '%s\n' "$rustc_info" | awk '/^host:/ { print $2 }')
           case "$host" in
             aarch64-apple-darwin) export CARGO_TARGET_AARCH64_APPLE_DARWIN_RUNNER="$VERIFY_SCOPE/bin/test-child" ;;
             x86_64-apple-darwin) export CARGO_TARGET_X86_64_APPLE_DARWIN_RUNNER="$VERIFY_SCOPE/bin/test-child" ;;
