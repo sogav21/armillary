@@ -2,7 +2,7 @@ name: Crate Rust 1.89.0 proof
 
 on:
   push:
-    branches: [ci/crates-rust-1-89-proof-38f134]
+    branches: [ci/crates-rust-1-89-intel-proof-96f79e]
 
 permissions: {}
 
@@ -12,7 +12,7 @@ env:
 jobs:
   crates:
     name: crate tests
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     timeout-minutes: 30
     env:
       RUSTUP_TOOLCHAIN: 1.89.0
